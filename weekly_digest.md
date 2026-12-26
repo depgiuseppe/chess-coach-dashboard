@@ -1,15 +1,15 @@
 # 🗓️ Digest Settimanale Chess Coach — `giuseppedepascali`
 
-**Periodo:** Ultimi 7 giorni (17/12/2026 – 24/12/2026)
-**Sommario:** Ottima settimana! +17 Elo con 54.2% di punti
+**Periodo:** Ultimi 7 giorni (19/12/2026 – 26/12/2026)
+**Sommario:** Ottima settimana! +40 Elo con 70.0% di punti
 
 | Metrica | Valore |
 |---|---|
-| Partite giocate | **12** (6V / 1P / 5S — Score 54.2%) |
-| Variazione Elo | **+17** (1547 → 1564) |
-| Accuratezza media | **90.2% (+2.2% vs mese)** |
-| Blunder / partita | **3.08/partita (-0.57 vs mese)** |
-| Colpo della settimana | **43. Kh6** vs slycarr (17/12/2026) |
+| Partite giocate | **15** (10V / 1P / 4S — Score 70.0%) |
+| Variazione Elo | **+40** (1548 → 1588) |
+| Accuratezza media | **88.6% (+0.4% vs mese)** |
+| Blunder / partita | **2.80/partita (-0.92 vs mese)** |
+| Colpo della settimana | **31. Rxb8** vs chessbandit444 (26/12/2026) |
 
 ### 🎯 Focus per la prossima settimana
-> Stai giocando più preciso (+2.2% Accuracy)! Consolida il momento ripassando 5 Puzzle Personali nel Tab 7 prima della prossima sessione.
+> Ottima continuità: prima della prossima sessione Rapid fai 5 minuti di Allenatore Aperture nel Tab 5 per eliminare le abitudini più costose nelle prime 12 mosse.
