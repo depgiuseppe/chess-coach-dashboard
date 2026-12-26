@@ -1,0 +1,1 @@
+"""Parallel Stockfish analysis engine."""

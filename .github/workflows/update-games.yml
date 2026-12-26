@@ -1,0 +1,73 @@
+name: Aggiorna Nuove Partite Chess.com (Stockfish + Coach AI)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */6 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  sync-and-analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Stockfish
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq stockfish
+          stockfish --help | head -n 2 || true
+
+      - name: Setup uv & Python 3.12
+        uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: uv sync --python 3.12
+
+      - name: Download SQLite snapshot from Release db-snapshot
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p data
+          if gh release download db-snapshot -p chess_coach.db.gz -D data; then
+            gunzip -f data/chess_coach.db.gz
+            ls -lh data/chess_coach.db
+          else
+            echo "Nessuno snapshot trovato: verra creato un nuovo DB."
+          fi
+
+      - name: Sync Chess.com, Analyze New Games with Stockfish & Rebuild Dashboard
+        run: |
+          uv run python scripts/cloud_update.py \
+            --username giuseppedepascali \
+            --time-class rapid \
+            --db-path data/chess_coach.db \
+            --output index.html \
+            --workers 2
+
+      - name: Upload updated SQLite snapshot
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -f data/chess_coach.db ]; then
+            gzip -c data/chess_coach.db > data/chess_coach.db.gz
+            gh release upload db-snapshot data/chess_coach.db.gz --clobber
+          fi
+
+      - name: Commit & Push updated dashboard to GitHub Pages
+        run: |
+          git config user.name "chess-coach-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add index.html reviews/
+          if git diff --cached --quiet; then
+            echo "Nessuna modifica da pubblicare."
+          else
+            git commit -m "Auto-update Chess.com new games & Stockfish Coach analysis"
+            git push origin main
+          fi

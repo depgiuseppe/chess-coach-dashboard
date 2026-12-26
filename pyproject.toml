@@ -1,0 +1,29 @@
+[project]
+name = "chess-coach"
+version = "2.1.0"
+description = "Chess.com Longitudinal Analytics & Coaching Suite (giuseppedepascali)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "streamlit>=1.37.0",
+    "python-chess>=1.10.0",
+    "httpx>=0.27.0",
+    "pandas>=2.2.0",
+    "plotly>=5.22.0",
+    "pytest>=8.2.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/chess_coach"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-m 'not online' -ra"
+markers = [
+    "online: live HTTP tests against Chess.com public API (excluded by default)",
+]
