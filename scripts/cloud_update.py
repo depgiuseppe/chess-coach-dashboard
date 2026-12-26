@@ -7,8 +7,10 @@ even when the user's Mac is powered off, as well as locally.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
@@ -16,6 +18,7 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from chess_coach import config
+from chess_coach.analytics.repertoire_tree import render_weekly_digest_markdown
 from chess_coach.clients.chesscom_client import ChessComClient
 from chess_coach.engine.stockfish_analyzer import analyze_games_batch
 from chess_coach.env_check import verify_stockfish_uci
@@ -23,6 +26,7 @@ from chess_coach.logging_setup import configure_logging
 from chess_coach.storage.repository import Repository
 from export_html_dashboard import _build_payload, _render_html
 from game_review_ui import GAME_REVIEW_CSS, GAME_REVIEW_JS
+from pwa_assets import generate_pwa_assets
 
 
 def main() -> int:
@@ -83,6 +87,17 @@ def main() -> int:
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html_text, encoding="utf-8")
+    generate_pwa_assets(
+        out_path.parent,
+        username,
+        cache_version=datetime.now(tz=timezone.utc).strftime("v%Y%m%d%H%M"),
+    )
+    digest_md = render_weekly_digest_markdown(payload.get("weekly_digest"), username)
+    (out_path.parent / "weekly_digest.md").write_text(digest_md, encoding="utf-8")
+    gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if gh_summary:
+        with Path(gh_summary).open("a", encoding="utf-8") as fh:
+            fh.write("\n" + digest_md + "\n")
     print(
         f"[CLOUD UPDATE] Rigenerato {out_path} ({out_path.stat().st_size / 1024.0:.1f} KB) | "
         f"analizzate={payload['meta']['counts']['analyzed']}/{payload['meta']['counts']['total']}",

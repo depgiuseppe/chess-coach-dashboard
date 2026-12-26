@@ -45,6 +45,11 @@ from chess_coach.analytics.metrics import (
     detect_tilt_game_urls,
 )
 from chess_coach.analytics.opening_mistakes import find_recurring_opening_mistakes
+from chess_coach.analytics.repertoire_tree import (
+    build_opening_explorer_tree,
+    compute_weekly_digest,
+    render_weekly_digest_markdown,
+)
 from chess_coach.models import (
     CoachingRecommendation,
     GamePhase,
@@ -56,6 +61,7 @@ from chess_coach.models import (
 from chess_coach.storage.repository import Repository
 from game_review_data import export_all_game_reviews
 from game_review_ui import GAME_REVIEW_CSS, GAME_REVIEW_JS
+from pwa_assets import generate_pwa_assets
 
 
 def _short_fen(fen: str) -> str:
@@ -317,7 +323,9 @@ def _build_payload(username: str, time_class: str, db_path: Path, reviews_dir: P
                 "color": rm.player_color,
                 "fullmove": rm.typical_fullmove,
                 "wrong_san": rm.played_move_san,
+                "wrong_uci": rm.played_move_uci,
                 "best_san": rm.recommended_move_san,
+                "best_uci": rm.recommended_move_uci,
                 "pv": " ".join(rm.recommended_pv_san) if rm.recommended_pv_san else rm.recommended_move_san,
                 "occurrences": rm.occurrences,
                 "avg_cpl": rm.avg_cpl,
@@ -345,6 +353,7 @@ def _build_payload(username: str, time_class: str, db_path: Path, reviews_dir: P
                 "color": p.player_color,
                 "opening": p.opening_name or p.eco or "N/D",
                 "opponent": p.opponent_username or "N/D",
+                "fen_before": _short_fen(p.fen_before),
                 "wrong_san": p.played_move_san,
                 "sol_san": p.solution_move_san,
                 "sol_uci": p.solution_move_uci,
@@ -398,6 +407,15 @@ def _build_payload(username: str, time_class: str, db_path: Path, reviews_dir: P
         embedded_count=8,
     )
 
+    # Export Opening Explorer tree AFTER export_all_game_reviews (which cleans stale JSON shards)
+    opening_tree = build_opening_explorer_tree(db_path, username, time_class=time_class)
+    (reviews_dir / "opening_tree.json").write_text(
+        json.dumps(opening_tree, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
+
+    weekly_digest = compute_weekly_digest(games, summaries, player_moves)
+
     generated_at = datetime.now(tz=timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
     return {
         "meta": {
@@ -407,6 +425,7 @@ def _build_payload(username: str, time_class: str, db_path: Path, reviews_dir: P
             "counts": counts,
             "review_shards": shard_count,
         },
+        "weekly_digest": weekly_digest,
         "profile": (
             {
                 "name": profile.name or profile.username,
@@ -547,13 +566,21 @@ def _render_html(payload: dict[str, Any]) -> str:
 <html lang="it">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0b1120" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Chess Coach" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="icon" type="image/png" href="icons/icon-192.png" />
   <title>Chess.com Longitudinal Coach — {username}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
   <style>
     :root {{
       --bg: #f4f6fb;
@@ -735,12 +762,48 @@ def _render_html(payload: dict[str, Any]) -> str:
           <div style="font-size:0.74rem;color:#cbd5e1;margin-bottom:3px;">Analizzate: <b style="color:#fff">{analyzed}/{total}</b> ({pct:.1f}%)</div>
           <div class="progress-bar"><div class="progress-fill"></div></div>
         </div>
-        <div style="display:flex;gap:6px;align-items:center">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <button class="btn" id="pwaInstallBtn" style="display:none;background:rgba(59,130,246,0.28);border-color:rgba(59,130,246,0.55)">📲 Installa App</button>
           <button class="btn" id="syncOpenBtn" style="background:rgba(16,185,129,0.28);border-color:rgba(16,185,129,0.55)">🔄 Aggiorna</button>
-          <button class="btn" id="themeBtn">Tema Scuro</button>
+          <button class="btn" id="prefsOpenBtn">🎨 Aspetto</button>
         </div>
       </div>
     </header>
+
+    <div class="modal-backdrop" id="prefsModal">
+      <div class="modal-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+          <h3 style="margin:0;font-size:1.05rem">🎨 Personalizza Scacchiera &amp; App</h3>
+          <button class="btn" id="prefsCloseBtn" style="min-height:32px;padding:4px 10px">✕</button>
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:12px">
+          <button class="btn" id="themeBtn" style="flex:1">🌙 Tema Scuro</button>
+          <button class="btn" id="globalSoundBtn" style="flex:1">🔊 Suoni ON</button>
+        </div>
+        <div style="font-size:0.82rem;font-weight:700;color:var(--muted)">Tema Scacchiera (applicato ovunque):</div>
+        <div class="theme-swatches" id="boardThemeSwatches">
+          <button class="theme-swatch" data-bt="chesscom">
+            <span class="swatch-mini"><span style="background:#ebecd0"></span><span style="background:#779556"></span><span style="background:#779556"></span><span style="background:#ebecd0"></span></span>
+            Verde Chess.com
+          </button>
+          <button class="theme-swatch" data-bt="wood">
+            <span class="swatch-mini"><span style="background:#f0d9b5"></span><span style="background:#b58863"></span><span style="background:#b58863"></span><span style="background:#f0d9b5"></span></span>
+            Legno Torneo
+          </button>
+          <button class="theme-swatch" data-bt="ice">
+            <span class="swatch-mini"><span style="background:#dee3e6"></span><span style="background:#8ca2ad"></span><span style="background:#8ca2ad"></span><span style="background:#dee3e6"></span></span>
+            Blu Ghiaccio
+          </button>
+          <button class="theme-swatch" data-bt="oled">
+            <span class="swatch-mini"><span style="background:#475569"></span><span style="background:#1e293b"></span><span style="background:#1e293b"></span><span style="background:#475569"></span></span>
+            Notte OLED
+          </button>
+        </div>
+        <div class="callout c-info" style="margin-top:12px;margin-bottom:0">
+          📱 <b>Modalità App Nativa (PWA):</b> su Android Chrome tocca il menu <b>⋮ → Aggiungi a schermata Home</b> (o il tasto <b>📲 Installa App</b> in alto) per aprirla a schermo intero come un'app nativa!
+        </div>
+      </div>
+    </div>
 
     <div class="modal-backdrop" id="syncModal">
       <div class="modal-card">
@@ -792,7 +855,11 @@ def _render_html(payload: dict[str, Any]) -> str:
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
     const fmt = (v, d = 1) => (v === null || v === undefined || Number.isNaN(v)) ? "N/D" : Number(v).toFixed(d);
 
-    let dark = false;
+    let dark = (localStorage.getItem("cc_dark") === "1");
+    document.body.classList.toggle("dark", dark);
+    const savedBoardTheme = localStorage.getItem("cc_board_theme") || "chesscom";
+    document.body.dataset.boardTheme = savedBoardTheme;
+
     const layoutBase = () => ({{
       paper_bgcolor: "rgba(0,0,0,0)",
       plot_bgcolor: "rgba(0,0,0,0)",
@@ -803,12 +870,65 @@ def _render_html(payload: dict[str, Any]) -> str:
       yaxis: {{ gridcolor: dark ? "#334155" : "#e2e8f0" }},
     }});
 
-    document.getElementById("themeBtn").onclick = () => {{
-      dark = !dark;
-      document.body.classList.toggle("dark", dark);
-      document.getElementById("themeBtn").textContent = dark ? "Tema Chiaro" : "Tema Scuro";
-      renderAllCharts();
-    }};
+    // --- PREFERENCES MODAL (UI Theme + 4 Board Themes + Sound + PWA Install) ---
+    (() => {{
+      const pModal = document.getElementById("prefsModal");
+      const themeBtn = document.getElementById("themeBtn");
+      const soundBtn = document.getElementById("globalSoundBtn");
+      const updatePrefsUi = () => {{
+        themeBtn.textContent = dark ? "☀️ Tema Chiaro" : "🌙 Tema Scuro";
+        const sndOn = (localStorage.getItem("cc_sound") !== "off");
+        soundBtn.textContent = sndOn ? "🔊 Suoni ON" : "🔇 Suoni OFF";
+        const curBt = document.body.dataset.boardTheme || "chesscom";
+        document.querySelectorAll("#boardThemeSwatches .theme-swatch").forEach((s) => {{
+          s.classList.toggle("active", s.dataset.bt === curBt);
+        }});
+      }};
+      document.getElementById("prefsOpenBtn").onclick = () => {{ updatePrefsUi(); pModal.classList.add("open"); }};
+      document.getElementById("prefsCloseBtn").onclick = () => pModal.classList.remove("open");
+      pModal.onclick = (e) => {{ if (e.target === pModal) pModal.classList.remove("open"); }};
+      themeBtn.onclick = () => {{
+        dark = !dark;
+        localStorage.setItem("cc_dark", dark ? "1" : "0");
+        document.body.classList.toggle("dark", dark);
+        updatePrefsUi();
+        renderAllCharts();
+      }};
+      soundBtn.onclick = () => {{
+        grSoundOn = !grSoundOn;
+        localStorage.setItem("cc_sound", grSoundOn ? "on" : "off");
+        const tab8Snd = document.getElementById("grSound");
+        if (tab8Snd) tab8Snd.textContent = grSoundOn ? "🔊 Suono ON" : "🔇 Suono OFF";
+        updatePrefsUi();
+      }};
+      document.querySelectorAll("#boardThemeSwatches .theme-swatch").forEach((s) => {{
+        s.onclick = () => {{
+          document.body.dataset.boardTheme = s.dataset.bt;
+          localStorage.setItem("cc_board_theme", s.dataset.bt);
+          updatePrefsUi();
+        }};
+      }});
+      updatePrefsUi();
+
+      // PWA install prompt & Service Worker registration
+      let deferredPrompt = null;
+      const installBtn = document.getElementById("pwaInstallBtn");
+      window.addEventListener("beforeinstallprompt", (e) => {{
+        e.preventDefault();
+        deferredPrompt = e;
+        installBtn.style.display = "inline-flex";
+      }});
+      installBtn.onclick = async () => {{
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        try {{ await deferredPrompt.userChoice; }} catch (e) {{}}
+        deferredPrompt = null;
+        installBtn.style.display = "none";
+      }};
+      if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {{
+        navigator.serviceWorker.register("./sw.js").catch(() => {{}});
+      }}
+    }})();
 
     // --- CLOUD UPDATE MODAL (GitHub Actions workflow_dispatch) ---
     (() => {{
@@ -886,10 +1006,31 @@ def _render_html(payload: dict[str, Any]) -> str:
 
     __GAME_REVIEW_JS__
 
-    // --- TAB 1: PROFILO ---
+    // --- TAB 1: PROFILO + DIGEST SETTIMANALE ---
     function buildTab1() {{
-      const p = DATA.profile, st = DATA.stats, ov = DATA.overview;
+      const p = DATA.profile, st = DATA.stats, ov = DATA.overview, dg = DATA.weekly_digest;
       let htmlStr = "";
+      if (dg) {{
+        const eloSign = dg.elo_delta > 0 ? "+" : "";
+        const accDeltaStr = dg.acc_delta !== null ? ` (${{dg.acc_delta >= 0 ? "+" : ""}}${{fmt(dg.acc_delta)}}% vs mese)` : "";
+        const blDeltaStr = dg.blunder_delta !== null ? ` (${{dg.blunder_delta >= 0 ? "+" : ""}}${{fmt(dg.blunder_delta, 2)}} vs mese)` : "";
+        htmlStr += `<div class="digest-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <div>
+              <div class="kpi-label" style="color:var(--accent)">🗓️ Digest Settimanale Automatico · ${{esc(dg.period_title)}}</div>
+              <div style="font-size:1.05rem;font-weight:800;margin-top:2px">${{esc(dg.headline)}}</div>
+            </div>
+            ${{dg.best_move ? `<button class="btn primary" id="dgOpenBestBtn" style="min-height:36px;padding:6px 12px;font-size:0.8rem">🎬 Revisiona colpo settimana (${{dg.best_move.fullmove}}. ${{esc(dg.best_move.san)}})</button>` : ""}}
+          </div>
+          <div class="digest-grid">
+            <div class="digest-kpi"><div class="kpi-label">Partite / Score</div><div style="font-size:1.15rem;font-weight:800">${{dg.games}} (${{fmt(dg.score_pct)}}%)</div><div class="kpi-sub">${{dg.wins}}V · ${{dg.draws}}P · ${{dg.losses}}S</div></div>
+            <div class="digest-kpi"><div class="kpi-label">Variazione Elo</div><div style="font-size:1.15rem;font-weight:800;color:${{dg.elo_delta >= 0 ? "var(--green)" : "var(--red)"}}">${{eloSign}}${{dg.elo_delta}}</div><div class="kpi-sub">${{dg.elo_start ?? "N/D"}} → ${{dg.elo_end ?? "N/D"}}</div></div>
+            <div class="digest-kpi"><div class="kpi-label">Accuratezza</div><div style="font-size:1.15rem;font-weight:800">${{fmt(dg.avg_accuracy)}}%</div><div class="kpi-sub">${{esc(accDeltaStr || "media settimana")}}</div></div>
+            <div class="digest-kpi"><div class="kpi-label">Blunder / Partita</div><div style="font-size:1.15rem;font-weight:800">${{fmt(dg.blunders_per_game, 2)}}</div><div class="kpi-sub">${{esc(blDeltaStr || "media settimana")}}</div></div>
+          </div>
+          <div class="callout c-info" style="margin:6px 0 0 0">🎯 <b>Focus prossima settimana:</b> ${{esc(dg.next_week_focus)}}${{dg.top_opening ? ` · 🏆 <b>Top apertura:</b> ${{esc(dg.top_opening.name)}} (${{fmt(dg.top_opening.score_pct)}}% su ${{dg.top_opening.games}} part.)` : ""}}</div>
+        </div>`;
+      }}
       if (p) {{
         htmlStr += `<div class="card"><div class="profile-head">
           ${{p.avatar ? `<img class="avatar" src="${{esc(p.avatar)}}" alt="avatar"/>` : ""}}
@@ -948,6 +1089,14 @@ def _render_html(payload: dict[str, Any]) -> str:
         </div>
       </div>`;
       document.getElementById("t1").innerHTML = htmlStr;
+      const dgBtn = document.getElementById("dgOpenBestBtn");
+      if (dgBtn && DATA.weekly_digest && DATA.weekly_digest.best_move) {{
+        dgBtn.onclick = () => {{
+          const bm = DATA.weekly_digest.best_move;
+          const approxPly = Math.max(1, (bm.fullmove - 1) * 2 + (bm.color === "white" ? 1 : 2));
+          if (window.openGameReviewByUrl) window.openGameReviewByUrl(bm.url, approxPly);
+        }};
+      }}
     }}
 
     // --- TAB 2: EVOLUZIONE & ERRORI ---
@@ -1156,20 +1305,24 @@ def _render_html(payload: dict[str, Any]) -> str:
                 <p><b>Valutazione:</b> <code>${{t.eval_before >= 0 ? "+" : ""}}${{fmt(t.eval_before, 2)}}</code> → <code>${{t.eval_after >= 0 ? "+" : ""}}${{fmt(t.eval_after, 2)}}</code></p>
                 <p><b>Differenza vs 2ª scelta (<code>${{esc(t.second_san)}}</code>):</b> <code>${{esc(t.gap_label)}}</code></p>
                 <p><b>Sequenza di mosse:</b> <code>${{esc(t.pv)}}</code></p>
-                <p><b>Apertura:</b> ${{esc(t.opening)}} · <a href="${{esc(t.url)}}" target="_blank">Apri su Chess.com ↗</a></p>
+                <p><b>Apertura:</b> ${{esc(t.opening)}} · <a href="${{esc(t.url)}}" target="_blank">Chess.com ↗</a> · <button class="btn" style="min-height:30px;padding:3px 9px;font-size:0.78rem" data-rev-url="${{esc(t.url)}}" data-rev-ply="${{Math.max(1, (t.fullmove - 1) * 2 + (t.color === "white" ? 1 : 2))}}">🎬 Revisiona qui</button></p>
               </div>
             </div>
           </details>`).join("") : `<div class="card">Nessuna tattica trovata per i filtri selezionati.</div>`;
         list.forEach((t, i) => mountMiniBoard(document.getElementById(`t4_mb_${{i}}`), t.frames, t.color));
+        listEl.querySelectorAll("[data-rev-url]").forEach((btn) => {{
+          btn.onclick = () => {{ if (window.openGameReviewByUrl) window.openGameReviewByUrl(btn.dataset.revUrl, Number(btn.dataset.revPly)); }};
+        }});
       }};
       document.getElementById("t4Year").onchange = render;
       document.getElementById("t4Tag").onchange = render;
       render();
     }}
 
-    // --- TAB 5: APERTURE & ERRORI RICORRENTI (ANIMATED MINIBOARDS) ---
+    // --- TAB 5: ESPLORATORE REPERTORIO + APERTURE + ALLENATORE INTERATTIVO ---
     function buildTab5() {{
       document.getElementById("t5").innerHTML = `
+        <div id="openingExplorerMount"></div>
         <div class="card">
           <div class="section-title" style="margin-top:0">Statistiche Repertorio Aperture (ECO)</div>
           <div class="chart-guide">
@@ -1185,12 +1338,14 @@ def _render_html(payload: dict[str, Any]) -> str:
             <tbody id="ecoBody"></tbody>
           </table></div>
         </div>
-        <div class="section-title">Errori Ricorrenti in Apertura (Prime 12 Mosse)</div>
+        <div class="section-title">Errori Ricorrenti in Apertura (Prime 12 Mosse) — con Allenatore Interattivo!</div>
         <div class="chart-guide">
-          💡 <b>Come funziona:</b> abbiamo raggruppato tutte le volte in cui sei arrivato nella <b>stessa identica posizione</b> (anche tramite ordini di mosse diversi) e hai ripetuto almeno 3 volte una mossa imprecisa (&gt;50 cp persi).<br/>
-          🔴 <b>Freccia rossa</b> = mossa che ripeti · 🟢 <b>Freccia verde</b> = correzione di Stockfish. Premi <b>▶ Play</b> per vedere la linea ideale di 6 mosse!
+          💡 <b>Come funziona:</b> abbiamo raggruppato tutte le volte in cui sei arrivato nella <b>stessa identica posizione</b> (anche tramite trasposizioni) e hai ripetuto almeno 3 volte una mossa imprecisa (&gt;50 cp persi).<br/>
+          🔴 <b>Freccia rossa</b> = mossa che ripeti · 🟢 <b>Freccia verde</b> = correzione Stockfish. Clicca <b>🎯 Allenati qui</b> per nascondere le frecce e trovare la mossa giusta muovendo i pezzi col dito!
         </div>
         <div id="recList"></div>`;
+
+      buildOpeningExplorer(document.getElementById("openingExplorerMount"));
 
       const renderEco = (color) => {{
         const rows = DATA.eco_stats.filter((s) => color === "all" || s.color === color).map((s) => {{
@@ -1215,18 +1370,71 @@ def _render_html(payload: dict[str, Any]) -> str:
         <details class="item" ${{i < 3 ? "open" : ""}}>
           <summary>#${{i + 1}} — ${{esc(rm.opening)}} (<code>${{esc(rm.eco)}}</code>, ${{rm.color === "white" ? "Bianco" : "Nero"}}, mossa ~${{rm.fullmove}}): evita <code>${{esc(rm.wrong_san)}}</code> (${{rm.occurrences}}x, -${{fmt(rm.avg_cpl, 0)}} cp)</summary>
           <div class="body">
-            <div id="t5_mb_${{i}}"></div>
             <div>
-              <div class="callout c-err"><b>🔴 Mossa che ripeti:</b> <code>${{esc(rm.wrong_san)}}</code></div>
-              <div class="callout c-ok"><b>🟢 Mossa raccomandata Stockfish:</b> <code>${{esc(rm.best_san)}}</code></div>
-              <p><b>Linea correttiva (6 semimosse):</b> <code>${{esc(rm.pv)}}</code></p>
-              <p><b>Ripetuta:</b> ${{rm.occurrences}} volte · <b>Perdita media:</b> -${{fmt(rm.avg_cpl, 1)}} cp · <b>Score:</b> ${{fmt(rm.winrate, 1)}}% · <b>Ultima volta:</b> ${{esc(rm.last_seen)}}</p>
-              <div class="callout c-info">${{esc(rm.note)}}</div>
-              ${{rm.samples.length ? `<p><b>Partite esempio:</b> ${{rm.samples.map((u, idx) => `<a href="${{esc(u)}}" target="_blank">Partita ${{idx + 1}}</a>`).join(" · ")}}</p>` : ""}}
+              <div id="t5_mb_${{i}}"></div>
+              <div style="text-align:center;margin-top:8px">
+                <button class="btn primary" id="t5_train_${{i}}" style="width:100%;max-width:340px">🎯 Allenati qui (muovi il pezzo!)</button>
+              </div>
+            </div>
+            <div>
+              <div id="t5_info_${{i}}">
+                <div class="callout c-err"><b>🔴 Mossa che ripeti:</b> <code>${{esc(rm.wrong_san)}}</code></div>
+                <div class="callout c-ok"><b>🟢 Mossa raccomandata Stockfish:</b> <code>${{esc(rm.best_san)}}</code></div>
+                <p><b>Linea correttiva (6 semimosse):</b> <code>${{esc(rm.pv)}}</code></p>
+                <p><b>Ripetuta:</b> ${{rm.occurrences}} volte · <b>Perdita media:</b> -${{fmt(rm.avg_cpl, 1)}} cp · <b>Score:</b> ${{fmt(rm.winrate, 1)}}% · <b>Ultima volta:</b> ${{esc(rm.last_seen)}}</p>
+                <div class="callout c-info">${{esc(rm.note)}}</div>
+                ${{rm.samples.length ? `<p><b>Partite esempio:</b> ${{rm.samples.map((u, idx) => `<a href="${{esc(u)}}" target="_blank">Partita ${{idx + 1}}</a>`).join(" · ")}}</p>` : ""}}
+              </div>
+              <div id="t5_train_fb_${{i}}" style="margin-top:8px"></div>
             </div>
           </div>
         </details>`).join("") : `<div class="card">Nessun errore ricorrente sopra soglia (≥3 occorrenze, media ≥50 cp entro mossa 12).</div>`;
-      DATA.recurring_mistakes.forEach((rm, i) => mountMiniBoard(document.getElementById(`t5_mb_${{i}}`), rm.frames, rm.color));
+
+      DATA.recurring_mistakes.forEach((rm, i) => {{
+        const mountEl = document.getElementById(`t5_mb_${{i}}`);
+        const trainBtn = document.getElementById(`t5_train_${{i}}`);
+        const infoEl = document.getElementById(`t5_info_${{i}}`);
+        const fbEl = document.getElementById(`t5_train_fb_${{i}}`);
+        let training = false;
+        let ctrl = mountMiniBoard(mountEl, rm.frames, rm.color);
+
+        trainBtn.onclick = () => {{
+          ctrl.stop();
+          training = !training;
+          if (training) {{
+            trainBtn.textContent = "👁️ Torna alla spiegazione";
+            trainBtn.classList.remove("primary");
+            infoEl.style.display = "none";
+            fbEl.innerHTML = `<div class="callout c-info">🎯 <b>Modalità Allenamento:</b> trova e muovi sul campo la mossa corretta (evita <code>${{esc(rm.wrong_san)}}</code>)!</div>`;
+            ctrl = mountInteractiveTrainer(mountEl, {{
+              fen: rm.epd,
+              color: rm.color,
+              solUci: rm.best_uci,
+              solSan: rm.best_san,
+              wrongSan: rm.wrong_san,
+              onResult: (ok) => {{
+                SRS.recordAttempt(`op_${{rm.epd}}`, ok);
+                if (ok) {{
+                  infoEl.style.display = "block";
+                  fbEl.innerHTML = `<div class="callout c-ok">🏆 <b>Esatto!</b> Hai memorizzato <code>${{esc(rm.best_san)}}</code>! Premi ▶ Play sotto per rivedere la linea completa.</div>`;
+                  setTimeout(() => {{
+                    training = false;
+                    trainBtn.textContent = "🎯 Allenati di nuovo";
+                    trainBtn.classList.add("primary");
+                    ctrl = mountMiniBoard(mountEl, rm.frames, rm.color);
+                  }}, 1200);
+                }}
+              }},
+            }});
+          }} else {{
+            trainBtn.textContent = "🎯 Allenati qui (muovi il pezzo!)";
+            trainBtn.classList.add("primary");
+            infoEl.style.display = "block";
+            fbEl.innerHTML = "";
+            ctrl = mountMiniBoard(mountEl, rm.frames, rm.color);
+          }}
+        }};
+      }});
     }}
 
     // --- TAB 6: TEMPO & TILT ---
@@ -1283,19 +1491,23 @@ def _render_html(payload: dict[str, Any]) -> str:
         <div class="section-title" style="margin-top:0">Top 5 Priorità di Allenamento (con Scacchiera d'Esempio Reale)</div>
         <div class="chart-guide">💡 <b>Come usare il Piano Coach:</b> le 5 azioni con il maggior impatto stimato sui tuoi dati recenti. Ogni priorità include una <b>scacchiera reale presa dalle tue partite</b> con freccia rossa (errore) e verde (correzione) + tasto <b>▶ Play</b>!</div>
         ${{recsHtml}}
-        <div class="section-title">Allenatore Puzzle Personali</div>
-        <div class="chart-guide">💡 <b>Come allenarti:</b> sono posizioni reali dove in partita hai sbagliato o mancato un matto. Prova a trovare la mossa migliore (es. <code>Nf3</code> o <code>g1f3</code>), poi clicca <b>Verifica</b> o <b>Mostra soluzione</b> per attivare il tasto <b>▶ Play</b> e vedere l'intera sequenza animata.</div>
+        <div class="section-title">Allenatore Puzzle Personali (Tap-to-Move + Spaced Repetition)</div>
+        <div class="chart-guide">💡 <b>Muovi i pezzi direttamente sulla scacchiera!</b> Tocca un tuo pezzo per vedere le case legali e gioca la mossa migliore di Stockfish. I puzzle risolti vengono programmati con <b>ripetizione spaziata</b> (1g → 3g → 7g → 14g) e salvati sul tuo dispositivo.</div>
         ${{DATA.puzzles.length ? `<div class="card">
-          <div class="controls"><select id="pzSel" style="max-width:100%">${{pzOptions}}</select></div>
+          <div class="srs-bar" id="pzSrsBar"></div>
+          <div class="controls">
+            <select id="pzSel" style="flex:1;max-width:100%">${{pzOptions}}</select>
+            <button class="btn primary" id="pzNextDueBtn">⚡ Prossimo da ripassare</button>
+          </div>
           <div class="grid g-2" style="align-items:start">
             <div id="pzBoardMount"></div>
             <div>
               <p id="pzMeta"></p>
               <div class="callout c-info" id="pzHint"></div>
               <div class="controls">
-                <input type="text" id="pzGuess" placeholder="Mossa SAN (es. Nf3) o UCI (g1f3)" />
-                <button class="btn primary" id="pzCheck">Verifica</button>
-                <button class="btn" id="pzShow">Mostra soluzione</button>
+                <input type="text" id="pzGuess" placeholder="Oppure digita SAN (Nf3)" style="max-width:210px" />
+                <button class="btn" id="pzCheck">Verifica testo</button>
+                <button class="btn" id="pzShow">👁️ Mostra soluzione</button>
               </div>
               <div id="pzFeedback"></div>
             </div>
@@ -1310,32 +1522,76 @@ def _render_html(payload: dict[str, Any]) -> str:
 
       if (!DATA.puzzles.length) return;
       let pzCtrl = {{ stop: () => {{}} }};
+
+      const renderSrsBar = () => {{
+        const st = SRS.getState();
+        const dueCount = DATA.puzzles.filter((p) => SRS.isDue(p.id)).length;
+        document.getElementById("pzSrsBar").innerHTML = `
+          <div>🔥 <b>Serie attiva:</b> ${{st.streak}} · 🏆 <b>Record:</b> ${{st.bestStreak}} · ✅ <b>Risolti totali:</b> ${{st.solvedTotal}}</div>
+          <div><span class="badge ${{dueCount > 0 ? "b-amber" : "b-green"}}">📅 Da ripassare oggi: ${{dueCount}}/${{DATA.puzzles.length}}</span></div>`;
+      }};
+
       const renderPz = (solved) => {{
         pzCtrl.stop();
+        renderSrsBar();
         const p = DATA.puzzles[Number(document.getElementById("pzSel").value)];
         const mountEl = document.getElementById("pzBoardMount");
         if (solved) {{
           pzCtrl = mountMiniBoard(mountEl, p.frames, p.color, {{ showControls: true }});
         }} else {{
-          pzCtrl = mountMiniBoard(mountEl, p.hidden_frame, p.color, {{ showControls: false }});
+          pzCtrl = mountInteractiveTrainer(mountEl, {{
+            fen: p.fen_before || p.hidden_frame[0].fen,
+            color: p.color,
+            solUci: p.sol_uci,
+            solSan: p.sol_san,
+            wrongSan: p.wrong_san,
+            onResult: (ok) => {{
+              SRS.recordAttempt(p.id, ok);
+              renderSrsBar();
+              if (ok) {{
+                setTimeout(() => renderPz(true), 950);
+              }}
+            }},
+          }});
         }}
         document.getElementById("pzMeta").innerHTML = `<b>Tocca al:</b> <code>${{p.color === "white" ? "Bianco" : "Nero"}}</code> · <b>Fonte:</b> <code>${{esc(p.source)}}</code> · <b>vs</b> ${{esc(p.opponent)}}`;
         document.getElementById("pzHint").textContent = p.hint;
         document.getElementById("pzFeedback").innerHTML = solved ? `
-          <div class="callout c-ok"><b>🟢 Soluzione Stockfish:</b> <code>${{esc(p.sol_san)}}</code></div>
+          <div class="callout c-ok"><b>🟢 Soluzione Stockfish:</b> <code>${{esc(p.sol_san)}}</code> · Premi <b>▶ Play</b> sulla scacchiera per vedere tutta la sequenza!</div>
           <p><b>Continuazione:</b> <code>${{esc(p.pv)}}</code></p>
           <p>${{esc(p.explanation)}}</p>
-          ${{p.url ? `<p><a href="${{esc(p.url)}}" target="_blank">Apri partita originale su Chess.com ↗</a></p>` : ""}}` : "";
+          ${{p.url ? `<p><a href="${{esc(p.url)}}" target="_blank">Partita su Chess.com ↗</a> · <button class="btn" style="min-height:30px;padding:3px 9px;font-size:0.78rem" id="pzOpenRev">🎬 Revisiona partita qui</button></p>` : ""}}` : "";
+        const openRev = document.getElementById("pzOpenRev");
+        if (openRev && p.url) {{
+          openRev.onclick = () => {{
+            const approxPly = Math.max(1, (p.fullmove - 1) * 2 + (p.color === "white" ? 1 : 2));
+            if (window.openGameReviewByUrl) window.openGameReviewByUrl(p.url, approxPly);
+          }};
+        }}
       }};
       document.getElementById("pzSel").onchange = () => {{ document.getElementById("pzGuess").value = ""; renderPz(false); }};
+      document.getElementById("pzNextDueBtn").onclick = () => {{
+        const cur = Number(document.getElementById("pzSel").value);
+        let nextIdx = DATA.puzzles.findIndex((p, i) => i > cur && SRS.isDue(p.id));
+        if (nextIdx < 0) nextIdx = DATA.puzzles.findIndex((p) => SRS.isDue(p.id));
+        if (nextIdx < 0) nextIdx = (cur + 1) % DATA.puzzles.length;
+        document.getElementById("pzSel").value = String(nextIdx);
+        document.getElementById("pzGuess").value = "";
+        renderPz(false);
+      }};
       document.getElementById("pzCheck").onclick = () => {{
         const p = DATA.puzzles[Number(document.getElementById("pzSel").value)];
         const g = document.getElementById("pzGuess").value.trim().toLowerCase();
         if (!g) return;
-        if (g === p.sol_san.toLowerCase() || g === p.sol_uci.toLowerCase()) {{
+        const ok = (g === p.sol_san.toLowerCase() || g === p.sol_uci.toLowerCase());
+        SRS.recordAttempt(p.id, ok);
+        if (ok) {{
+          playChessSound("success");
           renderPz(true);
         }} else {{
-          document.getElementById("pzFeedback").innerHTML = `<div class="callout c-err">Non è <code>${{esc(g)}}</code>. Riprova oppure clicca "Mostra soluzione".</div>`;
+          playChessSound("wrong");
+          renderSrsBar();
+          document.getElementById("pzFeedback").innerHTML = `<div class="callout c-err">Non è <code>${{esc(g)}}</code>. Riprova sulla scacchiera oppure clicca "Mostra soluzione".</div>`;
         }}
       }};
       document.getElementById("pzShow").onclick = () => renderPz(true);
@@ -1453,6 +1709,13 @@ def main() -> int:
         .replace("__GAME_REVIEW_JS__", GAME_REVIEW_JS)
     )
     out_path.write_text(html_text, encoding="utf-8")
+    generate_pwa_assets(
+        out_path.parent,
+        args.username.strip().lower(),
+        cache_version=datetime.now(tz=timezone.utc).strftime("v%Y%m%d%H%M"),
+    )
+    digest_md = render_weekly_digest_markdown(payload.get("weekly_digest"), args.username.strip().lower())
+    (out_path.parent / "weekly_digest.md").write_text(digest_md, encoding="utf-8")
     size_kb = out_path.stat().st_size / 1024.0
     shards_mb = sum(f.stat().st_size for f in reviews_dir.glob("*.json")) / (1024.0 * 1024.0)
     print(

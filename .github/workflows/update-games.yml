@@ -64,7 +64,7 @@ jobs:
         run: |
           git config user.name "chess-coach-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add index.html reviews/
+          git add index.html reviews/ manifest.json sw.js icons/ weekly_digest.md
           if git diff --cached --quiet; then
             echo "Nessuna modifica da pubblicare."
           else
