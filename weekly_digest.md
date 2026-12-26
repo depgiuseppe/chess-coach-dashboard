@@ -7,8 +7,8 @@
 |---|---|
 | Partite giocate | **15** (10V / 1P / 4S — Score 70.0%) |
 | Variazione Elo | **+40** (1548 → 1588) |
-| Accuratezza media | **88.6% (+0.4% vs mese)** |
-| Blunder / partita | **2.80/partita (-0.92 vs mese)** |
+| Accuratezza media | **89.5% (+0.6% vs mese)** |
+| Blunder / partita | **2.80/partita (-0.89 vs mese)** |
 | Colpo della settimana | **31. Rxb8** vs chessbandit444 (26/12/2026) |
 
 ### 🎯 Focus per la prossima settimana

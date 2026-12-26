@@ -366,7 +366,10 @@ GAME_REVIEW_JS = r"""
     }
 
     function evalBarPercent(wcp, wmate) {
-      if (wmate !== null && wmate !== undefined) return wmate > 0 ? 96 : 4;
+      if (wmate !== null && wmate !== undefined) {
+        if (wmate === 0) return (wcp || 0) >= 0 ? 100 : 0;
+        return wmate > 0 ? 96 : 4;
+      }
       const clamped = Math.max(-700, Math.min(700, wcp || 0));
       return Math.max(4, Math.min(96, 50 + 46 * Math.tanh(clamped / 320)));
     }
@@ -1411,7 +1414,7 @@ GAME_REVIEW_JS = r"""
         const lbl = formatEvalLabel(wcp, wmate);
         document.getElementById("grEvalBar").classList.toggle("flipped", grFlip);
         document.getElementById("grEvalFill").style.height = `${pct}%`;
-        const whiteWinning = (wmate !== null && wmate !== undefined) ? (wmate > 0) : ((wcp || 0) >= 0);
+        const whiteWinning = (wmate !== null && wmate !== undefined && wmate !== 0) ? (wmate > 0) : ((wcp || 0) >= 0);
         document.getElementById("grEvalTop").textContent = !whiteWinning ? lbl : "";
         document.getElementById("grEvalBot").textContent = whiteWinning ? lbl : "";
       };

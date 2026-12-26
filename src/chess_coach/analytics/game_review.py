@@ -59,8 +59,11 @@ def _eval_to_white_cp_and_mate(
     eval_after_cp: int,
     mate_after: int | None,
     mover_color: str,
+    played_san: str = "",
 ) -> tuple[int, int | None]:
     sign = 1 if mover_color == "white" else -1
+    if played_san.endswith("#"):
+        return sign * config.MATE_SCORE_CP, 0
     w_cp = sign * int(eval_after_cp)
     w_mate = (sign * int(mate_after)) if mate_after is not None else None
     return w_cp, w_mate
@@ -518,7 +521,9 @@ def build_single_game_review(
                 biggest_blunder_cpl = m.cpl
                 biggest_blunder_idx = idx
 
-        w_cp, w_mate = _eval_to_white_cp_and_mate(m.eval_after_cp, m.mate_after, m.mover_color)
+        w_cp, w_mate = _eval_to_white_cp_and_mate(
+            m.eval_after_cp, m.mate_after, m.mover_color, m.played_move_san
+        )
         wp_white = compute_win_probability(w_cp)
 
         board_b: chess.Board | None = None

@@ -120,12 +120,10 @@ def _score_to_cp_and_mate(score: chess.engine.PovScore, pov_color: chess.Color) 
     pov = score.pov(pov_color)
     mate_in = pov.mate()
     if mate_in is not None:
-        if mate_in > 0:
+        if pov == chess.engine.MateGiven or mate_in > 0:
             cp = config.MATE_SCORE_CP - min(abs(mate_in), 500)
-        elif mate_in < 0:
-            cp = -config.MATE_SCORE_CP + min(abs(mate_in), 500)
         else:
-            cp = -config.MATE_SCORE_CP
+            cp = -config.MATE_SCORE_CP + min(abs(mate_in), 500)
         return int(cp), int(mate_in)
     raw_cp = pov.score()
     return int(raw_cp) if raw_cp is not None else 0, None
