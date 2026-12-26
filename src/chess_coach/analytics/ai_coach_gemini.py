@@ -16,6 +16,7 @@ import subprocess
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from chess_coach.models import GameRecord, MoveAnalysis
 
@@ -34,6 +35,12 @@ CREATE TABLE IF NOT EXISTS ai_move_comments (
 """
 
 
+def _connect_db(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=30.0)
+    conn.execute("PRAGMA busy_timeout = 30000;")
+    return conn
+
+
 def find_agy_binary() -> str | None:
     found = shutil.which("agy")
     if found:
@@ -45,7 +52,7 @@ def find_agy_binary() -> str | None:
 
 
 def _ensure_ai_table(db_path: Path) -> None:
-    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    conn = _connect_db(db_path)
     try:
         with conn:
             conn.execute(_AI_TABLE_SQL)
@@ -56,7 +63,7 @@ def _ensure_ai_table(db_path: Path) -> None:
 def get_cached_ai_comments(db_path: Path, game_url: str) -> dict[int, str]:
     """Return cached {ply: comment_text} for a single game."""
     _ensure_ai_table(db_path)
-    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    conn = _connect_db(db_path)
     try:
         rows = conn.execute(
             "SELECT ply, comment_text FROM ai_move_comments WHERE game_url = ?",
@@ -72,7 +79,7 @@ def get_all_cached_ai_comments(db_path: Path) -> dict[str, dict[int, str]]:
     if not db_path.is_file():
         return {}
     _ensure_ai_table(db_path)
-    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    conn = _connect_db(db_path)
     try:
         rows = conn.execute(
             "SELECT game_url, ply, comment_text FROM ai_move_comments"
@@ -91,11 +98,16 @@ def save_ai_comments(
     comments: dict[int, str],
     model_name: str = _AGY_DEFAULT_MODEL,
 ) -> int:
-    if not comments:
+    rows_to_write = [
+        (game_url, int(ply), txt.strip(), model_name)
+        for ply, txt in comments.items()
+        if isinstance(txt, str) and txt.strip()
+    ]
+    if not rows_to_write:
         return 0
     _ensure_ai_table(db_path)
     now_ts = int(datetime.now(tz=timezone.utc).timestamp())
-    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    conn = _connect_db(db_path)
     try:
         with conn:
             conn.executemany(
@@ -104,11 +116,68 @@ def save_ai_comments(
                     (game_url, ply, comment_text, model_name, created_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                [(game_url, int(ply), txt.strip(), model_name, now_ts) for ply, txt in comments.items() if txt.strip()],
+                [(u, p, t, m, now_ts) for u, p, t, m in rows_to_write],
             )
     finally:
         conn.close()
-    return len(comments)
+    return len(rows_to_write)
+
+
+def extract_json_dict(raw: str) -> dict[str, Any]:
+    """Robustly extract a JSON object from LLM text, handling markdown fences and trailing prose."""
+    cleaned = raw.lstrip("\ufeff").strip()
+    if not cleaned:
+        raise RuntimeError("Risposta Gemini vuota.")
+
+    candidates: list[str] = []
+    # Prefer fenced code blocks (```json ... ``` or ``` ... ```) if present
+    for fence_match in re.finditer(r"```(?:json)?\s*(.*?)\s*```", cleaned, re.DOTALL | re.IGNORECASE):
+        block = fence_match.group(1).strip()
+        if block:
+            candidates.append(block)
+    candidates.append(cleaned)
+
+    decoder = json.JSONDecoder()
+    for cand in candidates:
+        # 1) Direct parse
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict) and obj:
+                return obj
+        except json.JSONDecodeError:
+            pass
+
+        # 2) Strip trailing commas before closing brace and retry
+        no_trailing = re.sub(r",\s*}", "}", cand)
+        try:
+            obj = json.loads(no_trailing)
+            if isinstance(obj, dict) and obj:
+                return obj
+        except json.JSONDecodeError:
+            pass
+
+        # 3) Incremental raw_decode from the first '{'
+        start_idx = cand.find("{")
+        while start_idx != -1:
+            try:
+                obj, _ = decoder.raw_decode(cand, start_idx)
+                if isinstance(obj, dict) and obj:
+                    return obj
+            except json.JSONDecodeError:
+                pass
+            start_idx = cand.find("{", start_idx + 1)
+
+        # 4) Greedy brace match with trailing-comma cleanup as final fallback
+        brace_match = re.search(r"\{.*\}", no_trailing, re.DOTALL)
+        if brace_match:
+            try:
+                obj = json.loads(brace_match.group(0))
+                if isinstance(obj, dict) and obj:
+                    return obj
+            except json.JSONDecodeError:
+                pass
+
+    raise RuntimeError("Risposta Gemini non contiene un oggetto JSON valido.")
 
 
 def generate_gemini_game_comments(
@@ -116,12 +185,16 @@ def generate_gemini_game_comments(
     game: GameRecord,
     moves: Sequence[MoveAnalysis],
     *,
-    timeout_seconds: int = 90,
+    timeout_seconds: int = 140,
+    effort: str = "medium",
+    model: str | None = None,
 ) -> dict[int, str]:
-    """Generate Italian GM-Coach commentary for every move of a game using Gemini 3.8 Flash via agy."""
+    """Generate Italian GM-Coach commentary for every move of a game using Gemini via agy."""
     agy_bin = find_agy_binary()
     if not agy_bin:
         raise RuntimeError("CLI 'agy' non trovato nel sistema.")
+    if not moves:
+        return {}
 
     move_lines: list[str] = []
     for m in moves:
@@ -147,57 +220,60 @@ def generate_gemini_game_comments(
         )
 
     prompt = (
-        "Sei un Maestro Internazionale e Coach di scacchi italiano (stile Revisione Partita di Chess.com).\n"
+        "Sei un Grande Maestro e Coach di scacchi italiano (stile Revisione Partita di Chess.com).\n"
         f"Partita: {game.opening_name or game.eco} ({game.time_control}). Giocatore tracciato (TU): {game.username} "
         f"({game.player_color}, rating {game.player_rating}) vs {game.opponent_username} ({game.opponent_rating}).\n"
-        "Scrivi un commento didattico, naturale e concreto in italiano (1-2 frasi brevi) per OGNI semimossa (ply), "
-        "spiegando l'idea scacchistica (sviluppo, centro, sicurezza del re, minacce tattiche, piano, o perché la mossa migliore "
-        "di Stockfish era più forte) senza limitarti a ripetere i centipedoni.\n"
+        "Scrivi un commento didattico, naturale e concreto in italiano (1-2 frasi brevi) per OGNI semimossa (ply):\n"
+        "- Per i momenti chiave (BLUNDER, MISTAKE, INACCURACY, tattiche, MATTO_MANCATO, PEZZO_IN_PRESA, ZEITNOT), "
+        "spiega con chiarezza cosa va storto o perché il colpo funziona, e l'idea concreta dietro la mossa migliore di Stockfish.\n"
+        "- Per le mosse solide/istruttorie, evidenzia il piano strategico (sviluppo, controllo del centro, sicurezza del re, "
+        "colonne aperte, struttura pedonale, attività nel finale) senza limitarti a ripetere i numeri di valutazione.\n"
         "Rispondi ESCLUSIVAMENTE con un oggetto JSON valido dove le chiavi sono i numeri di ply come stringa "
-        '("1", "2", ...) e i valori sono le stringhe dei commenti, senza markdown né testo extra.\n\n'
+        '("1", "2", ...) e i valori sono le stringhe dei commenti, senza markdown, senza backtick e senza testo extra.\n\n'
         + "\n".join(move_lines)
     )
 
+    cmd = [
+        agy_bin,
+        "--effort",
+        effort,
+        "--disable-slash-commands",
+        "--output-format",
+        "text",
+        "--print-timeout",
+        f"{timeout_seconds}s",
+    ]
+    if model:
+        cmd.extend(["--model", model])
+    cmd.extend(["-p", prompt])
+
     completed = subprocess.run(
-        [
-            agy_bin,
-            "--effort",
-            "medium",
-            "--disable-slash-commands",
-            "--output-format",
-            "text",
-            "--print-timeout",
-            f"{timeout_seconds}s",
-            "-p",
-            prompt,
-        ],
+        cmd,
         capture_output=True,
         text=True,
-        timeout=timeout_seconds + 15,
+        timeout=timeout_seconds + 20,
         check=False,
     )
     if completed.returncode != 0:
         err = (completed.stderr or completed.stdout or "").strip()[:300]
         raise RuntimeError(f"Errore agy ({completed.returncode}): {err}")
 
-    raw = (completed.stdout or "").strip()
-    # Extract JSON object even if wrapped in code fences
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not match:
-        raise RuntimeError("Risposta Gemini non contiene un JSON valido.")
+    parsed = extract_json_dict(completed.stdout or "")
 
-    parsed = json.loads(match.group(0))
-    if not isinstance(parsed, dict):
-        raise RuntimeError("Formato JSON inatteso dalla risposta Gemini.")
-
+    valid_plies = {m.ply for m in moves}
     comments: dict[int, str] = {}
     for k, v in parsed.items():
         try:
             ply_int = int(k)
         except (TypeError, ValueError):
             continue
+        if ply_int not in valid_plies:
+            continue
         if isinstance(v, str) and v.strip():
             comments[ply_int] = v.strip()
 
-    save_ai_comments(db_path, game.game_url, comments, model_name=_AGY_DEFAULT_MODEL)
+    if not comments:
+        raise RuntimeError("Nessun commento valido estratto per i ply della partita.")
+
+    save_ai_comments(db_path, game.game_url, comments, model_name=model or _AGY_DEFAULT_MODEL)
     return comments
