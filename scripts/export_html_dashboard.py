@@ -668,12 +668,13 @@ def _render_html(payload: dict[str, Any]) -> str:
     .panel.active {{ display: block; }}
     @keyframes fadeIn {{ from {{ opacity: 0; transform: translateY(4px); }} to {{ opacity: 1; transform: translateY(0); }} }}
     .grid {{ display: grid; gap: 12px; }}
+    .grid > * {{ min-width: 0; }}
     .g-2 {{ grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }}
     .g-4 {{ grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }}
     .g-5 {{ grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }}
     .card {{
       background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px;
-      box-shadow: var(--shadow);
+      box-shadow: var(--shadow); min-width: 0; max-width: 100%; overflow-wrap: break-word;
     }}
     .kpi-label {{ color: var(--muted); font-size: 0.7rem; text-transform: uppercase; letter-spacing: .05em; font-weight: 700; }}
     .kpi-val {{ font-size: 1.35rem; font-weight: 800; margin-top: 3px; letter-spacing: -0.02em; }}
@@ -1629,7 +1630,51 @@ def _render_html(payload: dict[str, Any]) -> str:
       }}
       const rb = DATA.overview.result_breakdown;
       if (Object.keys(rb).length) {{
-        Plotly.newPlot("chart_res", [{{ labels: Object.keys(rb), values: Object.values(rb), type: "pie", hole: 0.42 }}], {{ ...layoutBase(), margin: {{ l: 10, r: 10, t: 10, b: 10 }} }}, {{ responsive: true, displayModeBar: false }});
+        const resIt = {{
+          win: "🏆 Vittoria",
+          resigned: "🏳️ Abbandono (persa)",
+          checkmated: "♚ Scacco matto (persa)",
+          timeout: "⏱️ Tempo scaduto",
+          abandoned: "🚪 Disconnessione",
+          repetition: "🤝 Patta (ripetizione)",
+          stalemate: "🤝 Patta (stallo)",
+          insufficient: "🤝 Patta (materiale)",
+          agreed: "🤝 Patta (accordo)",
+          timevsinsufficient: "🤝 Patta (tempo/mat.)",
+          "50move": "🤝 Patta (50 mosse)",
+          aborted: "⏹️ Annullata",
+        }};
+        const resColor = (k) => {{
+          if (k === "win") return "#10b981";
+          if (["resigned", "checkmated", "timeout", "abandoned"].includes(k)) return "#ef4444";
+          return "#64748b";
+        }};
+        const totalRes = Object.values(rb).reduce((a, b) => a + b, 0) || 1;
+        const entries = Object.entries(rb).sort((a, b) => a[1] - b[1]);
+        const labels = entries.map(([k]) => resIt[k] || k);
+        const vals = entries.map(([, v]) => v);
+        const texts = entries.map(([, v]) => `${{v}} (${{(100 * v / totalRes).toFixed(1)}}%)`);
+        const colors = entries.map(([k]) => resColor(k));
+        const chartH = Math.max(250, entries.length * 30 + 44);
+        document.getElementById("chart_res").style.minHeight = `${{chartH}}px`;
+        Plotly.newPlot("chart_res", [{{
+          type: "bar",
+          orientation: "h",
+          y: labels,
+          x: vals,
+          text: texts,
+          textposition: "outside",
+          cliponaxis: false,
+          marker: {{ color: colors, opacity: 0.92 }},
+          hovertemplate: "%{{y}}: <b>%{{x}}</b> partite<extra></extra>",
+        }}], {{
+          ...layoutBase(),
+          height: chartH,
+          showlegend: false,
+          margin: {{ l: 148, r: 74, t: 10, b: 28 }},
+          xaxis: {{ ...layoutBase().xaxis, title: "Partite", rangemode: "tozero" }},
+          yaxis: {{ ...layoutBase().yaxis, automargin: true, tickfont: {{ size: 11 }} }},
+        }}, {{ responsive: true, displayModeBar: false }});
       }}
 
       renderTab2Charts();
