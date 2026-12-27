@@ -1,14 +1,14 @@
 # 🗓️ Digest Settimanale Chess Coach — `giuseppedepascali`
 
-**Periodo:** Ultimi 7 giorni (19/12/2026 – 26/12/2026)
-**Sommario:** Ottima settimana! +48 Elo con 71.9% di punti
+**Periodo:** Ultimi 7 giorni (20/12/2026 – 27/12/2026)
+**Sommario:** Ottima settimana! +40 Elo con 65.8% di punti
 
 | Metrica | Valore |
 |---|---|
-| Partite giocate | **16** (11V / 1P / 4S — Score 71.9%) |
-| Variazione Elo | **+48** (1548 → 1596) |
+| Partite giocate | **19** (12V / 1P / 6S — Score 65.8%) |
+| Variazione Elo | **+40** (1548 → 1588) |
 | Accuratezza media | **89.3% (+0.4% vs mese)** |
-| Blunder / partita | **2.75/partita (-0.94 vs mese)** |
+| Blunder / partita | **3.00/partita (-0.69 vs mese)** |
 | Colpo della settimana | **31. Rxb8** vs chessbandit444 (26/12/2026) |
 
 ### 🎯 Focus per la prossima settimana
