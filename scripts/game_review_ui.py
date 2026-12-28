@@ -145,6 +145,25 @@ GAME_REVIEW_CSS = """
     .gr-mv-btn:hover { background: var(--border); }
     .gr-mv-btn.active { background: var(--accent); color: #fff; font-weight: 700; }
     .gr-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-left: 4px; }
+    .gr-stat-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+      min-width: 34px; min-height: 28px; padding: 3px 10px;
+      border-radius: 999px; border: 1px solid var(--border);
+      background: var(--surface-alt); color: var(--text);
+      font-weight: 800; font-size: 0.84rem; cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease;
+      touch-action: manipulation;
+    }
+    .gr-stat-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+    .gr-stat-btn:active { transform: scale(0.95); }
+    .gr-stat-btn.active {
+      background: var(--accent); color: #fff; border-color: var(--accent);
+      box-shadow: 0 2px 8px rgba(5, 150, 105, 0.28);
+    }
+    .gr-stat-sub { font-size: 0.7rem; font-weight: 700; opacity: 0.9; }
+    .gr-stat-zero { color: var(--muted); font-weight: 600; padding: 0 8px; }
+    #grBoardCard { scroll-margin-top: 68px; }
+    #grEvalChart { touch-action: pan-y; }
     .gr-km-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
     .gr-km-row button { font-size: 0.76rem; padding: 6px 10px; min-height: 32px; border-radius: 999px; }
     .gr-filter-box {
@@ -1292,7 +1311,7 @@ GAME_REVIEW_JS = r"""
         </div>
         <div id="grLoading" class="callout c-info" style="display:none">⏳ Caricamento partita in corso...</div>
         <div class="gr-layout">
-          <div class="card">
+          <div class="card" id="grBoardCard">
             <div class="gr-player-row" id="grTopPlayer"></div>
             <div class="gr-board-wrap">
               <div class="eval-bar" id="grEvalBar">
@@ -1389,6 +1408,9 @@ GAME_REVIEW_JS = r"""
       let exploreSelectedSq = null;
       let keyOnlyMode = false;
       let keyPliesList = [];
+      let statPliesByKey = {};
+      let statCycleIdx = {};
+      let activeStatJump = null;
       let pieceNodes = {};
       let filteredMeta = [];
       let shareCanvasRef = null;
@@ -1652,6 +1674,25 @@ GAME_REVIEW_JS = r"""
         showPly(grPly + dir, true, true);
       };
 
+      const updateStatButtonsUI = () => {
+        document.querySelectorAll("#grStatsTable .gr-stat-btn").forEach((btn) => {
+          const key = `${btn.dataset.statC}:${btn.dataset.statQ}`;
+          const plies = statPliesByKey[key] || [];
+          const cnt = plies.length;
+          const isActive = Boolean(
+            activeStatJump &&
+            activeStatJump.key === key &&
+            activeStatJump.plies[activeStatJump.idx] === grPly
+          );
+          btn.classList.toggle("active", isActive);
+          if (isActive && cnt > 1) {
+            btn.innerHTML = `${cnt} <span class="gr-stat-sub">(${activeStatJump.idx + 1}/${cnt})</span>`;
+          } else {
+            btn.textContent = String(cnt);
+          }
+        });
+      };
+
       const showPly = (nextPly, animate, playSnd) => {
         if (!currentGame) return;
         exitPvMode();
@@ -1727,6 +1768,18 @@ GAME_REVIEW_JS = r"""
           expHereBtn.textContent = "🔬 Prova variante qui";
           expHereBtn.onclick = () => enterExploreMode();
           actionsEl.appendChild(expHereBtn);
+
+          if (
+            activeStatJump &&
+            activeStatJump.plies[activeStatJump.idx] === grPly &&
+            activeStatJump.plies.length > 1
+          ) {
+            const nextStatBtn = document.createElement("button");
+            nextStatBtn.className = "btn";
+            nextStatBtn.textContent = `🔁 ${activeStatJump.lbl} ${activeStatJump.colorName} (${activeStatJump.idx + 1}/${activeStatJump.plies.length}) ›`;
+            nextStatBtn.onclick = () => cycleStatQuality(activeStatJump.c, activeStatJump.q, activeStatJump.lbl, false);
+            actionsEl.appendChild(nextStatBtn);
+          }
         } else {
           drawBestArrow("");
           updateEvalBarVisual(0, null);
@@ -1742,6 +1795,36 @@ GAME_REVIEW_JS = r"""
           b.classList.toggle("active", active);
           if (active) b.scrollIntoView({ block: "nearest", behavior: "smooth" });
         });
+        updateStatButtonsUI();
+      };
+
+      const cycleStatQuality = (c, q, lbl, shouldScroll) => {
+        const key = `${c}:${q}`;
+        const plies = statPliesByKey[key] || [];
+        if (!plies.length) return;
+        const prevIdx = statCycleIdx[key];
+        const nextIdx = (prevIdx === undefined) ? 0 : (prevIdx + 1) % plies.length;
+        statCycleIdx[key] = nextIdx;
+        activeStatJump = {
+          key,
+          c,
+          q,
+          lbl,
+          colorName: c === "w" ? "Bianco" : "Nero",
+          plies,
+          idx: nextIdx,
+        };
+        stopPlay();
+        showPly(plies[nextIdx], true, true);
+        if (shouldScroll) {
+          const card = document.getElementById("grBoardCard");
+          if (card) {
+            const rect = card.getBoundingClientRect();
+            if (window.innerWidth <= 820 || rect.top < 0 || rect.bottom > window.innerHeight) {
+              card.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+          }
+        }
       };
 
       const renderGame = (g) => {
@@ -1749,6 +1832,14 @@ GAME_REVIEW_JS = r"""
         exitPvMode();
         exitExploreMode();
         currentGame = g;
+        statPliesByKey = {};
+        statCycleIdx = {};
+        activeStatJump = null;
+        g.moves.forEach((m, i) => {
+          const k = `${m.c}:${m.q}`;
+          if (!statPliesByKey[k]) statPliesByKey[k] = [];
+          statPliesByKey[k].push(i + 1);
+        });
         grFlip = (g.pcolor === "b");
         document.getElementById("grLink").href = g.url;
         renderSquares();
@@ -1801,9 +1892,21 @@ GAME_REVIEW_JS = r"""
           ["excellent", "✓ Eccellente"], ["good", "✓ Buona"], ["inaccuracy", "?! Imprecisione"],
           ["mistake", "? Errore"], ["blunder", "?? Errore grave"],
         ];
-        document.getElementById("grStatsTable").innerHTML = `
+        const renderStatCell = (c, k, lbl) => {
+          const cnt = (statPliesByKey[`${c}:${k}`] || []).length;
+          if (!cnt) return `<span class="gr-stat-zero">0</span>`;
+          const tip = cnt > 1
+            ? `Clicca per scorrere le ${cnt} mosse (${esc(lbl)})`
+            : `Clicca per vedere la mossa (${esc(lbl)})`;
+          return `<button type="button" class="gr-stat-btn" data-stat-c="${c}" data-stat-q="${k}" data-stat-lbl="${esc(lbl)}" title="${tip}">${cnt}</button>`;
+        };
+        const statsTableEl = document.getElementById("grStatsTable");
+        statsTableEl.innerHTML = `
           <thead><tr><th>Qualità</th><th>Bianco</th><th>Nero</th></tr></thead>
-          <tbody>${rows.map(([k, lbl]) => `<tr><td><span class="gr-dot" style="background:${Q_COLORS[k]};margin:0 6px 0 0"></span>${lbl}</td><td><b>${g.wcounts[k] || 0}</b></td><td><b>${g.bcounts[k] || 0}</b></td></tr>`).join("")}</tbody>`;
+          <tbody>${rows.map(([k, lbl]) => `<tr><td><span class="gr-dot" style="background:${Q_COLORS[k]};margin:0 6px 0 0"></span>${lbl}</td><td>${renderStatCell("w", k, lbl)}</td><td>${renderStatCell("b", k, lbl)}</td></tr>`).join("")}</tbody>`;
+        statsTableEl.querySelectorAll(".gr-stat-btn").forEach((btn) => {
+          btn.onclick = () => cycleStatQuality(btn.dataset.statC, btn.dataset.statQ, btn.dataset.statLbl, true);
+        });
 
         const phNames = { OPENING: "Apertura", MIDDLEGAME: "Mediogioco", ENDGAME: "Finale" };
         document.getElementById("grPhases").innerHTML = ["OPENING", "MIDDLEGAME", "ENDGAME"].map((k) => {
@@ -1829,13 +1932,14 @@ GAME_REVIEW_JS = r"""
         ], {
           paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
           margin: { l: 30, r: 10, t: 8, b: 22 },
-          xaxis: { title: "", gridcolor: "rgba(148,163,184,0.2)" },
-          yaxis: { range: [-8.2, 8.2], zeroline: true, gridcolor: "rgba(148,163,184,0.2)", tickfont: { size: 10 } },
+          dragmode: false,
+          xaxis: { title: "", fixedrange: true, gridcolor: "rgba(148,163,184,0.2)" },
+          yaxis: { range: [-8.2, 8.2], fixedrange: true, zeroline: true, gridcolor: "rgba(148,163,184,0.2)", tickfont: { size: 10 } },
           shapes: [{
             type: "line", x0: 0, x1: 0, y0: -8.2, y1: 8.2,
             line: { color: "#f59e0b", width: 2, dash: "dot" },
           }],
-        }, { responsive: true, displayModeBar: false }).then((gd) => {
+        }, { responsive: true, displayModeBar: false, scrollZoom: false }).then((gd) => {
           gd.on("plotly_click", (ev) => {
             if (ev.points && ev.points.length) { stopPlay(); showPly(ev.points[0].x, true, true); }
           });
