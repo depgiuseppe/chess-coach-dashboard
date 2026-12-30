@@ -1,5 +1,5 @@
-// Chess Coach PWA Service Worker (v202612281548)
-const CACHE_NAME = "chess-coach-v202612281548";
+// Chess Coach PWA Service Worker (v202612302351)
+const CACHE_NAME = "chess-coach-v202612302351";
 const CORE_ASSETS = [
   "./",
   "./index.html",
